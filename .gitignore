@@ -8,5 +8,6 @@ __pycache__/
 *.py[cod]
 .mplconfig/
 .venv/
+/.idea/
 .DS_Store
 summary.json

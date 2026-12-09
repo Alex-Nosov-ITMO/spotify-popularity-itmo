@@ -290,7 +290,7 @@ def hypotheses(df: pd.DataFrame) -> dict:
     md3, lo3, hi3 = median_diff_ci(high_i, low_i)
 
     pvals = np.array([u1.pvalue, danc.pvalue, u3.pvalue])
-    holm = stats.false_discovery_control(pvals, method="bh")
+    bh_p = stats.false_discovery_control(pvals, method="bh")
     order = np.argsort(pvals)
     holm_p = np.empty_like(pvals)
     m = 3
@@ -319,7 +319,7 @@ def hypotheses(df: pd.DataFrame) -> dict:
     plot_df = pd.DataFrame(
         {
             "Популярность": pd.concat([loud, quiet], ignore_index=True),
-            "Группа": ["Громче медианы"] * len(loud) + ["Тише медианы"] * len(quiet),
+            "Группа": ["Медиана и выше"] * len(loud) + ["Ниже медианы"] * len(quiet),
         }
     )
     sns.boxplot(
@@ -333,14 +333,14 @@ def hypotheses(df: pd.DataFrame) -> dict:
         fliersize=1,
     )
     ax.set_xlabel("")
-    ax.set_title("Громкие треки не показывают устойчивого преимущества в популярности")
+    ax.set_title("Популярность треков по группам громкости")
     savefig(FIG3 / "01_loud_vs_quiet.png", FIG5 / "04_hyp_loud.png")
 
     fig, ax = plt.subplots(figsize=(8.2, 4.8))
     plot_df = pd.DataFrame(
         {
             "Популярность": pd.concat([high_i, low_i], ignore_index=True),
-            "Группа": ["Выше медианы\nинструментальности"] * len(high_i)
+            "Группа": ["Медиана и выше\nпо инструментальности"] * len(high_i)
             + ["Ниже медианы\nинструментальности"] * len(low_i),
         }
     )
@@ -356,7 +356,7 @@ def hypotheses(df: pd.DataFrame) -> dict:
         width=0.55,
     )
     ax.set_xlabel("")
-    ax.set_title("Более инструментальные треки в среднем менее популярны")
+    ax.set_title("Популярность треков по группам инструментальности")
     savefig(FIG3 / "02_instrumental.png", FIG5 / "05_hyp_instrumental.png")
 
     return {
@@ -384,7 +384,7 @@ def hypotheses(df: pd.DataFrame) -> dict:
         "median_diff_inst_ci": [lo3, hi3],
         "p_raw": [float(x) for x in pvals],
         "p_holm": [float(x) for x in holm_p],
-        "p_bh": [float(x) for x in holm],
+        "p_bh": [float(x) for x in bh_p],
         "shapiro_subsample": sh,
         "within_genre_loudness": within,
     }
@@ -447,7 +447,8 @@ def models(df: pd.DataFrame) -> dict:
 
     cv = KFold(n_splits=5, shuffle=True, random_state=SEED)
 
-    def eval_model(name, est, do_cv=True):
+    def eval_model(est):
+        scores = cross_val_score(est, X_train, y_train, cv=cv, scoring="neg_mean_absolute_error", n_jobs=-1)
         est.fit(X_train, y_train)
         pred_tr = est.predict(X_train)
         pred_te = est.predict(X_test)
@@ -458,24 +459,18 @@ def models(df: pd.DataFrame) -> dict:
             "rmse_test": float(mean_squared_error(y_test, pred_te) ** 0.5),
             "r2_train": float(r2_score(y_train, pred_tr)),
             "r2_test": float(r2_score(y_test, pred_te)),
+            "cv_mae_mean": float(-scores.mean()),
+            "cv_mae_std": float(scores.std()),
         }
-        if do_cv:
-            scores = cross_val_score(est, X_train, y_train, cv=cv, scoring="neg_mean_absolute_error", n_jobs=-1)
-            row["cv_mae_mean"] = float(-scores.mean())
-            row["cv_mae_std"] = float(scores.std())
-        else:
-            row["cv_mae_mean"] = row["mae_train"]
-            row["cv_mae_std"] = 0.0
-        print(name, {k: round(v, 3) for k, v in row.items()})
-        return est, row, pred_te
+        return row, pred_te
 
     results = {}
     preds = {}
-    dummy, results["dummy"], preds["dummy"] = eval_model("dummy", dummy, do_cv=False)
-    lin, results["linear"], preds["linear"] = eval_model("linear", lin)
-    ridge, results["ridge"], preds["ridge"] = eval_model("ridge", ridge)
-    tree, results["tree"], preds["tree"] = eval_model("tree", tree)
-    forest, results["forest"], preds["forest"] = eval_model("forest", forest)
+    estimators = {"dummy": dummy, "linear": lin, "ridge": ridge, "tree": tree, "forest": forest}
+    for name, estimator in estimators.items():
+        results[name], preds[name] = eval_model(estimator)
+
+    best = min(results, key=lambda name: results[name]["cv_mae_mean"])
 
     ohe = lin.named_steps["pre"].named_transformers_["cat"]
     cat_names = list(ohe.get_feature_names_out(cat))
@@ -501,13 +496,12 @@ def models(df: pd.DataFrame) -> dict:
     savefig(FIG4 / "02_forest_importance.png", FIG5 / "06_forest_importance.png")
 
     fig, ax = plt.subplots(figsize=(6, 6))
-    ax.scatter(y_test, preds["forest"], s=8, alpha=0.2, color=PALETTE["teal"])
+    ax.scatter(y_test, preds[best], s=8, alpha=0.2, color=PALETTE["teal"])
     ax.plot([0, 100], [0, 100], color=PALETTE["coral"], lw=1.5)
-    ax.set_xlabel("Факт, popularity")
-    ax.set_ylabel("Прогноз случайного леса")
-    ax.set_title("Тест: прогноз не «рисует хиты», ошибка порядка десятка пунктов")
+    ax.set_xlabel("Фактическая популярность")
+    ax.set_ylabel("Прогноз популярности")
+    ax.set_title("Факт и прогноз лучшей модели на тесте")
     ax.set_xlim(0, 100)
-    ax.set_ylim(0, 100)
     savefig(FIG4 / "03_pred_vs_actual.png", FIG5 / "07_pred_vs_actual.png")
 
     names = ["dummy", "linear", "ridge", "tree", "forest"]
@@ -528,7 +522,6 @@ def models(df: pd.DataFrame) -> dict:
     ax.set_title("Чем больше инструментала, тем ниже медианная популярность")
     savefig(FIG5 / "01_instrumental_quintiles.png")
 
-    best = min(results, key=lambda n: results[n]["mae_test"])
     return {
         "n_train": int(len(X_train)),
         "n_test": int(len(X_test)),
